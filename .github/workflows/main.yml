@@ -1,0 +1,63 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Siapkan proyek
+        id: proyek
+        shell: bash
+        run: |
+          shopt -s nullglob nocaseglob
+          ZIPS=(*.zip)
+          if [ ${#ZIPS[@]} -ne 1 ]; then
+            echo "Harus ada tepat 1 file ZIP di halaman utama repo. Ditemukan: ${#ZIPS[@]}"
+            exit 1
+          fi
+          echo "Memakai: ${ZIPS[0]}"
+          rm -rf proyek
+          unzip -o -q "./${ZIPS[0]}" -d proyek
+          FILE=$(find proyek \( -name settings.gradle.kts -o -name settings.gradle \) -not -path "*/__MACOSX/*" | head -n 1)
+          [ -n "$FILE" ] || { echo "Proyek Android tidak ditemukan di dalam ZIP."; exit 1; }
+          DIR=$(dirname "$FILE")
+          VER=$(sed -n 's/.*gradle-\([0-9][0-9.]*\)-\(bin\|all\)\.zip.*/\1/p' "$DIR/gradle/wrapper/gradle-wrapper.properties")
+          [ -n "$VER" ] || { echo "Versi Gradle tidak terbaca."; exit 1; }
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+          echo "gradle=$VER" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ steps.proyek.outputs.gradle }}
+
+      - name: Buat debug keystore jika belum ada
+        working-directory: ${{ steps.proyek.outputs.dir }}
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -noprompt \
+              -keystore debug.keystore \
+              -storepass android -keypass android \
+              -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Build APK
+        working-directory: ${{ steps.proyek.outputs.dir }}
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TwinChat-APK
+          path: ${{ steps.proyek.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
